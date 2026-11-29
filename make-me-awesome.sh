@@ -5,7 +5,10 @@
 # Asks everything up front, then does the work while you get coffee.
 # Safe to re-run. Backs up what it touches. Logs everything.
 
-# shellcheck disable=SC2034,SC2088  # vars read via ${!name}; ~ expands in the inner bash
+# shellcheck disable=SC2034,SC2088,SC2329  # vars read via ${!name}; ~ expands in the inner bash; functions called inside the { } block
+# Everything below sits inside one { } block. Bash parses the whole block before it
+# runs a single line, so if a `curl | bash` download dies halfway, nothing runs at all.
+{
 set -Eeuo pipefail
 
 APP="make-me-awesome"
@@ -48,8 +51,8 @@ ${BOLD}${APP} v${MMA_VERSION}${NC}
 
 Usage:
   sudo ./${APP}.sh [options]
-  curl -fsSL https://raw.githubusercontent.com/PhilippRieth/${APP}/main/${APP}.sh | sudo bash
-  curl -fsSL https://raw.githubusercontent.com/PhilippRieth/${APP}/main/${APP}.sh | sudo bash -s -- --yes --profile jumpbox
+  curl -fsSL https://github.com/PhilippRieth/${APP}/releases/latest/download/${APP}.sh | sudo bash
+  curl -fsSL https://github.com/PhilippRieth/${APP}/releases/latest/download/${APP}.sh | sudo bash -s -- --yes --profile jumpbox
 
 Options:
   -y, --yes               No questions, take the secure defaults (for automation)
@@ -448,9 +451,8 @@ step_shell() {
   chown -R "$TARGET_USER:" "$TARGET_HOME/.fzf"
   run_as_user "~/.fzf/install --all --no-bash --no-fish >/dev/null"
 
-  if [[ ! -d $TARGET_HOME/.oh-my-zsh ]]; then
-    run_as_user "RUNZSH=no CHSH=no KEEP_ZSHRC=yes sh -c \"\$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)\""
-  fi
+  # Plain git clone instead of piping Oh My Zsh's installer into a shell. Practise what we preach.
+  clone_or_update "https://github.com/ohmyzsh/ohmyzsh.git" "$TARGET_HOME/.oh-my-zsh"
   local zc="$TARGET_HOME/.oh-my-zsh/custom"
   mkdir -p "$zc/plugins" "$zc/themes"
   clone_or_update "https://github.com/zsh-users/zsh-syntax-highlighting.git" "$zc/plugins/zsh-syntax-highlighting"
@@ -460,7 +462,7 @@ step_shell() {
 
   local rc="$TARGET_HOME/.zshrc"
   backup "$rc"
-  [[ -f $rc ]] || run_as_user "touch ~/.zshrc"
+  [[ -f $rc ]] || cp "$TARGET_HOME/.oh-my-zsh/templates/zshrc.zsh-template" "$rc"
   if grep -q '^ZSH_THEME=' "$rc"; then
     sed -i 's|^ZSH_THEME=.*|ZSH_THEME="powerlevel10k/powerlevel10k"|' "$rc"
   else
@@ -802,9 +804,15 @@ step_lynis() {
 # ------------------------------------------------------------------ runner
 FAILED=()
 FRAMES=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
+# Rough guesses on a small VM with decent internet. Anything not listed is under a minute.
+declare -A ETA=([step_packages]="3-10 min" [step_shell]="1-2 min" [step_services]="1-2 min"
+                [step_integrity]="5-15 min" [step_lynis]="1-3 min")
+
+elapsed() { local d=$((SECONDS - $1)); (( d < 60 )) && echo "${d}s" || echo "$((d / 60))m$((d % 60))s"; }
 
 run_step() {
-  local desc=$1 fn=$2 critical=${3:-false} pid rc=0 i=0
+  local desc=$1 fn=$2 critical=${3:-false} pid rc=0 i=0 t0=$SECONDS cols last eta
+  eta=${ETA[$fn]:-"<1 min"}
   echo -e "\n===== $desc =====" >> "$LOG"
   (
     set -Eeuo pipefail
@@ -813,16 +821,21 @@ run_step() {
   ) >> "$LOG" 2>&1 &
   pid=$!
   if [[ -t 1 ]]; then
+    cols=$(tput cols 2>/dev/null || echo 80)
+    # Two lines: spinner + timer, then (dimmed) whatever the step last wrote to the log
     while kill -0 "$pid" 2>/dev/null; do
-      printf '\r  %s%s%s %s' "$CYAN" "${FRAMES[i++ % ${#FRAMES[@]}]}" "$NC" "$desc"
-      sleep 0.1
+      last=$(tail -n 1 "$LOG" 2>/dev/null | sed 's/\x1b\[[0-9;]*[A-Za-z]//g' | LC_ALL=C tr -cd '[:print:]')
+      printf '\r  %s%s%s %s %s[%s, usually %s]%s\033[K\n      %s%s%s\033[K\033[1A' \
+        "$CYAN" "${FRAMES[i++ % ${#FRAMES[@]}]}" "$NC" "$desc" "$DIM" "$(elapsed "$t0")" "$eta" "$NC" \
+        "$DIM" "${last:0:cols-8}" "$NC"
+      sleep 0.2
     done
   fi
   wait "$pid" || rc=$?
   if (( rc == 0 )); then
-    printf '\r  %s✔%s %s\033[K\n' "$GREEN" "$NC" "$desc"
+    printf '\r  %s✔%s %s %s[%s]%s\033[K\n\033[K' "$GREEN" "$NC" "$desc" "$DIM" "$(elapsed "$t0")" "$NC"
   else
-    printf '\r  %s✘%s %s\033[K\n' "$RED" "$NC" "$desc"
+    printf '\r  %s✘%s %s %s[%s]%s\033[K\n\033[K' "$RED" "$NC" "$desc" "$DIM" "$(elapsed "$t0")" "$NC"
     tail -n 4 "$LOG" | sed "s/^/      ${DIM}/;s/\$/${NC}/"
     $critical && die "That one was important, so I am stopping before I make things worse. Full log: $LOG"
     FAILED+=("$desc")
@@ -895,3 +908,5 @@ if on C_REBOOT_NOW; then
   sleep 15
   systemctl reboot
 fi
+exit
+}

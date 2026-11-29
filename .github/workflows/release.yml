@@ -1,0 +1,30 @@
+# Push a tag like v2.0.0 and this publishes the script, its SHA-256 and a signed
+# build provenance attestation (Sigstore), so anyone can check what they are about to run as root.
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions: {}
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write       # create the release
+      id-token: write       # sign the attestation
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lint
+        run: bash -n make-me-awesome.sh && shellcheck make-me-awesome.sh
+      - name: Tag must match MMA_VERSION in the script
+        run: grep -qx "MMA_VERSION=\"${GITHUB_REF_NAME#v}\"" make-me-awesome.sh
+      - run: sha256sum make-me-awesome.sh > SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: make-me-awesome.sh
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" make-me-awesome.sh SHA256SUMS --verify-tag --generate-notes --title "$GITHUB_REF_NAME"

@@ -8,25 +8,47 @@ It asks you everything **up front**, shows you the plan, then gets on with it wh
 
 ## Install
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/PhilippRieth/make-me-awesome/main/make-me-awesome.sh | sudo bash
-```
-
-Yes, piping random internet scripts into root is horrifying. Read it first if you still possess survival instincts:
+You are about to run a stranger's script as root on a fresh box. Act like it:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/PhilippRieth/make-me-awesome/main/make-me-awesome.sh
-less make-me-awesome.sh        # the survival instinct part
+base=https://github.com/PhilippRieth/make-me-awesome/releases/latest/download
+curl -fsSLO "$base/make-me-awesome.sh" -O "$base/SHA256SUMS"
+sha256sum -c SHA256SUMS                    # did it arrive intact?
+less make-me-awesome.sh                    # the survival instinct part
 sudo bash make-me-awesome.sh
 ```
 
-The questions still work when piped through `curl | sudo bash`. It reads your keyboard from `/dev/tty`, not from the pipe, because it is not an animal.
+Paranoid, correctly? Check it was built by this repo's release workflow and not uploaded by someone who stole my laptop:
+
+```bash
+gh attestation verify make-me-awesome.sh --repo PhilippRieth/make-me-awesome
+```
+
+### Trust, but verify
+
+| What | Protects you from |
+|---|---|
+| `SHA256SUMS` | Truncated or corrupted downloads. It lives next to the script, so on its own it proves integrity, not origin. |
+| Build provenance attestation | Tampered releases. Every release is built from a tagged commit by [GitHub Actions](.github/workflows/release.yml) and signed via Sigstore, keylessly, into a public transparency log. `gh attestation verify` checks that signature. |
+| The whole script is one `{ }` block | `curl \| bash` cut off halfway. Bash parses the entire block before running line one, so a partial download runs nothing. |
+| SHA-pinned Actions + Dependabot | Someone moving a tag on a third-party action to slip code into the release pipeline. |
+| ShellCheck in CI | Me. |
+
+Honest limits: it still pulls Oh My Zsh, Powerlevel10k, Oh My Tmux, fzf and the zsh plugins from their latest upstream commits with `git clone`. No more piping their installers into a shell, but you are trusting those projects too.
+
+### The one-liner, if you trust me
+
+```bash
+curl -fsSL https://github.com/PhilippRieth/make-me-awesome/releases/latest/download/make-me-awesome.sh | sudo bash
+```
+
+The questions still work through the pipe. It reads your keyboard from `/dev/tty`, not from the pipe, because it is not an animal.
 
 ## How it works
 
 1. **The interrogation.** About 20 yes/no questions. Every default is the secure option, so mashing Enter is a perfectly valid life strategy.
 2. **The plan.** You get a checklist of exactly what is about to happen. Last chance to bail.
-3. **Lean back.** Each step runs with a spinner and a tick. All the noisy output goes to a log file instead of your face.
+3. **Lean back.** Each step gets a spinner, a running timer, a rough "usually takes" estimate and one dim line showing what it is doing right now. The full noisy output goes to a log file instead of your face.
 4. **The receipt.** Lynis hardening score, anything that went wrong, and the few things you still need to do yourself.
 
 ## Profiles
@@ -110,8 +132,8 @@ Because surprise lockouts are clown shoes:
 Unattended, for when you have more servers than patience:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/PhilippRieth/make-me-awesome/main/make-me-awesome.sh \
-  | sudo bash -s -- --yes --profile jumpbox --ssh-from 192.168.70.0/24
+curl -fsSL https://github.com/PhilippRieth/make-me-awesome/releases/latest/download/make-me-awesome.sh \
+  | sudo bash -s -- --yes --profile jumpbox --ssh-from 10.0.0.0/24
 ```
 
 ## Supported
