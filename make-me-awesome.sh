@@ -12,7 +12,7 @@
 set -Eeuo pipefail
 
 APP="make-me-awesome"
-MMA_VERSION="2.0.0"
+MMA_VERSION="2.0.1"
 INSTALL_ROOT="/opt/${APP}"
 LOG="/var/log/${APP}.log"
 BACKUP_DIR="/var/backups/${APP}/$(date +%Y%m%d-%H%M%S)"
@@ -515,9 +515,19 @@ step_ssh() {
   ciphers=$(filter_supported cipher chacha20-poly1305@openssh.com aes256-gcm@openssh.com aes128-gcm@openssh.com)
   macs=$(filter_supported mac hmac-sha2-512-etm@openssh.com hmac-sha2-256-etm@openssh.com)
   if $ONLY_ED25519; then
-    pubkeys=$(filter_supported key ssh-ed25519 sk-ssh-ed25519@openssh.com)
+    pubkeys=$(filter_supported key-sig ssh-ed25519 sk-ssh-ed25519@openssh.com)
   else
-    pubkeys=$(filter_supported key ssh-ed25519 sk-ssh-ed25519@openssh.com ecdsa-sha2-nistp256 rsa-sha2-512 rsa-sha2-256)
+    pubkeys=$(filter_supported key-sig ssh-ed25519 sk-ssh-ed25519@openssh.com ecdsa-sha2-nistp256 rsa-sha2-512 rsa-sha2-256)
+  fi
+  # Lockout guard: every key type that logs in today must still be accepted after this
+  local t sig
+  if $HAS_KEY; then
+    while read -r t; do
+      sig=$t; [[ $t == ssh-rsa ]] && sig=rsa-sha2-256   # RSA keys sign with SHA-2 names
+      [[ ",$pubkeys," == *",$sig,"* ]] && continue
+      echo "Refusing: the $t key in $AUTH_KEYS would be locked out (accepted: $pubkeys)"
+      return 1
+    done < <(grep -oE '^(ssh-|ecdsa-|sk-)[^ ]+' "$AUTH_KEYS" | sort -u)
   fi
   if on C_FWD; then [[ $PROFILE == pentest ]] && fwd=yes || fwd=local; fi
   $HAS_KEY || pw=yes
@@ -557,7 +567,7 @@ Banner /etc/issue.net
 KexAlgorithms $kex
 Ciphers $ciphers
 MACs $macs
-HostKeyAlgorithms $(filter_supported key ssh-ed25519)
+HostKeyAlgorithms $(filter_supported key-sig ssh-ed25519)
 PubkeyAcceptedAlgorithms $pubkeys
 EOF
   chmod 600 /etc/ssh/sshd_config
