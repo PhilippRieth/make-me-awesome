@@ -12,7 +12,7 @@
 set -Eeuo pipefail
 
 APP="make-me-awesome"
-MMA_VERSION="2.0.2"
+MMA_VERSION="2.1.0"
 INSTALL_ROOT="/opt/${APP}"
 LOG="/var/log/${APP}.log"
 BACKUP_DIR="/var/backups/${APP}/$(date +%Y%m%d-%H%M%S)"
@@ -38,6 +38,8 @@ trap 'die "Something exploded at line $LINENO ($BASH_COMMAND). Log: $LOG"' ERR
 trap 'rm -f "$NOTES"' EXIT
 
 # ------------------------------------------------------------------ defaults / args
+D_GLOW=Y
+D_HARDEN=Y
 ASSUME_YES=false
 DRY_RUN=false
 PROFILE=""
@@ -60,6 +62,8 @@ Options:
   --user USER             The human who logs in (default: whoever ran sudo)
   --ssh-port PORT         SSH port (default: 22)
   --ssh-from CIDR         Allowed SSH source, repeatable. "any" = everywhere
+  --glow-only             Just the shell glow-up, no security changes
+  --harden-only           Just the hardening, leave the shell alone
   --dry-run               Ask the questions, show the plan, change nothing
   -h, --help              This. You are reading it. Well done.
 EOF
@@ -70,6 +74,8 @@ while [[ $# -gt 0 ]]; do
   case $1 in
     -y|--yes)    ASSUME_YES=true; shift ;;
     --dry-run)   DRY_RUN=true; shift ;;
+    --glow-only)    D_HARDEN=N; shift ;;
+    --harden-only)  D_GLOW=N; shift ;;
     --profile)   PROFILE=$2; shift 2 ;;
     --user)      TARGET_USER=$2; shift 2 ;;
     --ssh-port)  SSH_PORT=$2; shift 2 ;;
@@ -265,140 +271,148 @@ else
 fi
 
 # ------------------------------------------------------------------ the wizard
-for v in C_SHELL C_SSH C_FWD C_UFW C_F2B C_UPDATES C_AUTOREBOOT C_SYSCTL C_USB C_GUI C_REMOVE C_COMPILERS C_LOCKROOT C_AUDIT C_INTEGRITY C_LYNIS C_REBOOT_NOW GO; do printf -v "$v" N; done
+for v in C_SHELL C_HARDEN C_SSH C_FWD C_UFW C_F2B C_UPDATES C_AUTOREBOOT C_SYSCTL C_USB C_GUI C_REMOVE C_COMPILERS C_LOCKROOT C_AUDIT C_INTEGRITY C_LYNIS C_REBOOT_NOW GO; do printf -v "$v" N; done
 SRC_INPUT=""
 
-section "What is this box?"
-PROFILE_NUM=1
-case ${PROFILE,,} in jumpbox|jump|bastion) PROFILE_NUM=2 ;; pentest|kali) PROFILE_NUM=3 ;; esac
-[[ -z $PROFILE && $ID == kali ]] && PROFILE_NUM=3
-if $INTERACTIVE; then
-  echo "    1) Server        a normal server that should be boring and safe"
-  echo "    2) Jump box      admins SSH through it to reach other things"
-  echo "    3) Pentest box   needs to listen, pivot and generally misbehave"
-fi
-ask_val PROFILE_NUM "Pick one" "$PROFILE_NUM" valid_profile
-case $PROFILE_NUM in 1) PROFILE=server ;; 2) PROFILE=jumpbox ;; 3) PROFILE=pentest ;; esac
-
-# Profile driven defaults: secure unless the profile would break with them
-D_REBOOT=Y; D_FWD=N; D_USB=Y; D_GUI=Y; D_REMOVE=Y; D_COMPILERS=Y; D_INTEGRITY=Y
-case $PROFILE in
-  jumpbox) D_FWD=Y ;;
-  pentest) D_REBOOT=N; D_FWD=Y; D_USB=N; D_GUI=N; D_REMOVE=N; D_COMPILERS=N; D_INTEGRITY=N ;;
-esac
-
-section "Shell glow-up"
-ask_yn C_SHELL "Install zsh, Powerlevel10k, Oh My Tmux, fzf and the good CLI tools?" Y \
+section "What are we doing today?"
+ask_yn C_SHELL "Shell glow-up (zsh, Powerlevel10k, Oh My Tmux, fzf, the good CLI tools)?" "$D_GLOW" \
   "Because typing full paths is peasant work."
+ask_yn C_HARDEN "Security hardening (SSH, firewall, updates, kernel, audit logging)?" "$D_HARDEN" \
+  "Say no for a pretty terminal without any of the lockdown."
+on C_SHELL || on C_HARDEN || { say "Nothing to do. Bold strategy."; exit 0; }
 
-section "SSH"
 ADMIN_USER=$TARGET_USER
 CREATE_USER=N
-ask_yn C_SSH "Harden SSH (keys only, modern crypto, no root login)?" Y
-if on C_SSH; then
-  if [[ $ADMIN_USER == root ]]; then
-    if $INTERACTIVE; then
-      echo -e "  ${YELLOW}You are root. Root is about to lose SSH access, so you need a normal admin user.${NC}"
-      ask_val ADMIN_USER "Admin username (created if missing, gets root's SSH keys)" "admin" valid_user
-      id "$ADMIN_USER" &>/dev/null || CREATE_USER=Y
-    else
-      note "Running as root with no --user. Root keeps key-only SSH access (prohibit-password) so you do not get locked out."
-    fi
+if on C_HARDEN; then
+  section "What is this box?"
+  PROFILE_NUM=1
+  case ${PROFILE,,} in jumpbox|jump|bastion) PROFILE_NUM=2 ;; pentest|kali) PROFILE_NUM=3 ;; esac
+  [[ -z $PROFILE && $ID == kali ]] && PROFILE_NUM=3
+  if $INTERACTIVE; then
+    echo "    1) Server        a normal server that should be boring and safe"
+    echo "    2) Jump box      admins SSH through it to reach other things"
+    echo "    3) Pentest box   needs to listen, pivot and generally misbehave"
   fi
-  ask_val SSH_PORT "SSH port" "$SSH_PORT" valid_port "Changing it mostly reduces log noise. Real security comes from keys."
+  ask_val PROFILE_NUM "Pick one" "$PROFILE_NUM" valid_profile
+  case $PROFILE_NUM in 1) PROFILE=server ;; 2) PROFILE=jumpbox ;; 3) PROFILE=pentest ;; esac
 
-  DEF_SRC="any"
-  if [[ ${#SSH_SOURCES[@]} -gt 0 ]]; then
-    DEF_SRC="${SSH_SOURCES[*]}"
-  elif [[ -n $CLIENT_IP ]] && is_ipv4 "$CLIENT_IP" && is_private "$CLIENT_IP"; then
-    DEF_SRC="${CLIENT_IP%.*}.0/24"
-  fi
-  while true; do
-    ask_val SRC_INPUT "Allow SSH from (space separated CIDRs, or 'any')" "$DEF_SRC" valid_sources \
-      "Defaulted to the network you are connecting from. Public VPS on a home IP? Use 'any', fail2ban has your back."
-    read -r -a SSH_SOURCES <<<"$SRC_INPUT"
-    LOCKED_OUT=true
-    if [[ -z $CLIENT_IP ]] || ! is_ipv4 "$CLIENT_IP"; then LOCKED_OUT=false; fi
-    for s in "${SSH_SOURCES[@]}"; do in_cidr "$CLIENT_IP" "$s" && LOCKED_OUT=false; done
-    if $LOCKED_OUT; then
-      echo -e "  ${RED}Your own IP ($CLIENT_IP) is not in that list. That is a lockout, not a security control.${NC}"
-      $INTERACTIVE || die "Refusing to lock you out in non-interactive mode. Pass --ssh-from that includes $CLIENT_IP."
-      continue
+  # Profile driven defaults: secure unless the profile would break with them
+  D_REBOOT=Y; D_FWD=N; D_USB=Y; D_GUI=Y; D_REMOVE=Y; D_COMPILERS=Y; D_INTEGRITY=Y
+  case $PROFILE in
+    jumpbox) D_FWD=Y ;;
+    pentest) D_REBOOT=N; D_FWD=Y; D_USB=N; D_GUI=N; D_REMOVE=N; D_COMPILERS=N; D_INTEGRITY=N ;;
+  esac
+
+
+  section "SSH"
+  ask_yn C_SSH "Harden SSH (keys only, modern crypto, no root login)?" Y
+  if on C_SSH; then
+    if [[ $ADMIN_USER == root ]]; then
+      if $INTERACTIVE; then
+        echo -e "  ${YELLOW}You are root. Root is about to lose SSH access, so you need a normal admin user.${NC}"
+        ask_val ADMIN_USER "Admin username (created if missing, gets root's SSH keys)" "admin" valid_user
+        id "$ADMIN_USER" &>/dev/null || CREATE_USER=Y
+      else
+        note "Running as root with no --user. Root keeps key-only SSH access (prohibit-password) so you do not get locked out."
+      fi
     fi
-    break
-  done
+    ask_val SSH_PORT "SSH port" "$SSH_PORT" valid_port "Changing it mostly reduces log noise. Real security comes from keys."
 
-  ask_yn C_FWD "Allow SSH port forwarding (ProxyJump, tunnels, pivots)?" "$D_FWD" \
-    "Jump boxes and pentest boxes need this. Normal servers do not."
+    DEF_SRC="any"
+    if [[ ${#SSH_SOURCES[@]} -gt 0 ]]; then
+      DEF_SRC="${SSH_SOURCES[*]}"
+    elif [[ -n $CLIENT_IP ]] && is_ipv4 "$CLIENT_IP" && is_private "$CLIENT_IP"; then
+      DEF_SRC="${CLIENT_IP%.*}.0/24"
+    fi
+    while true; do
+      ask_val SRC_INPUT "Allow SSH from (space separated CIDRs, or 'any')" "$DEF_SRC" valid_sources \
+        "Defaulted to the network you are connecting from. Public VPS on a home IP? Use 'any', fail2ban has your back."
+      read -r -a SSH_SOURCES <<<"$SRC_INPUT"
+      LOCKED_OUT=true
+      if [[ -z $CLIENT_IP ]] || ! is_ipv4 "$CLIENT_IP"; then LOCKED_OUT=false; fi
+      for s in "${SSH_SOURCES[@]}"; do in_cidr "$CLIENT_IP" "$s" && LOCKED_OUT=false; done
+      if $LOCKED_OUT; then
+        echo -e "  ${RED}Your own IP ($CLIENT_IP) is not in that list. That is a lockout, not a security control.${NC}"
+        $INTERACTIVE || die "Refusing to lock you out in non-interactive mode. Pass --ssh-from that includes $CLIENT_IP."
+        continue
+      fi
+      break
+    done
+
+    ask_yn C_FWD "Allow SSH port forwarding (ProxyJump, tunnels, pivots)?" "$D_FWD" \
+      "Jump boxes and pentest boxes need this. Normal servers do not."
+  fi
+
+  # SSH key sanity check, so we never disable passwords on a box with no keys
+  KEY_USER=$ADMIN_USER; [[ $CREATE_USER == Y ]] && KEY_USER=root
+  KEY_HOME=$(getent passwd "$KEY_USER" | cut -d: -f6 || true)
+  AUTH_KEYS="${KEY_HOME}/.ssh/authorized_keys"
+  HAS_KEY=false; ONLY_ED25519=false
+  if [[ -s $AUTH_KEYS ]] && grep -qE '^(ssh-|ecdsa-|sk-)' "$AUTH_KEYS"; then
+    HAS_KEY=true
+    grep -E '^(ssh-|ecdsa-|sk-)' "$AUTH_KEYS" | grep -qvE '^(sk-)?ssh-ed25519 ' || ONLY_ED25519=true
+  fi
+  if on C_SSH && ! $HAS_KEY; then
+    echo -e "  ${YELLOW}No SSH key found in ${AUTH_KEYS}.${NC}"
+    echo -e "  ${DIM}I will harden everything else but leave password login ON. Add a key and re-run me.${NC}"
+  fi
+
+  section "Firewall"
+  ask_yn C_UFW "Enable UFW (deny all inbound except SSH)?" Y \
+    "$([[ $PROFILE == pentest ]] && echo 'Pentest box: you will need ufw allow <port> for listeners and reverse shells.' || echo 'Only the SSH sources above get in.')"
+  ask_yn C_F2B "Install fail2ban for SSH brute force?" Y
+
+  section "Updates"
+  ask_yn C_UPDATES "Automatic security updates?" Y "Tiny robot janitor that patches things while you sleep."
+  C_AUTOREBOOT=N; REBOOT_TIME="03:30"
+  if on C_UPDATES; then
+    ask_yn C_AUTOREBOOT "Reboot automatically when an update needs it?" "$D_REBOOT" \
+      "Kernel patches do nothing until a reboot. Say no if a 3am reboot would ruin someone's engagement."
+    on C_AUTOREBOOT && ask_val REBOOT_TIME "Reboot time (24h, local)" "$REBOOT_TIME" valid_time
+  fi
+
+  section "System hardening"
+  ask_yn C_SYSCTL "Kernel and network hardening (sysctl, unused protocols off)?" Y
+  ask_yn C_USB "Block USB storage devices?" "$D_USB" "Stops the 'found this USB in the car park' plan."
+  C_GUI=N
+  $HAS_GUI && ask_yn C_GUI "Stop booting the desktop (console only, re-enable any time)?" "$D_GUI" \
+    "A GUI on a server is a lot of attack surface for some nice fonts."
+  ask_yn C_REMOVE "Remove insecure leftovers (telnet, rsh, tftp, kdeconnect, avahi, cups)?" "$D_REMOVE"
+  ask_yn C_COMPILERS "Restrict compilers to root only?" "$D_COMPILERS" "Makes compiling a local exploit slightly more annoying."
+  ask_yn C_LOCKROOT "Lock the root password (sudo only)?" Y
+
+  section "Logging and detection"
+  ask_yn C_AUDIT "Audit logging (every command users run, config changes)?" Y
+  ask_yn C_INTEGRITY "File integrity and rootkit checks (AIDE + rkhunter)?" "$D_INTEGRITY" \
+    "Daily checks. Builds a baseline, which takes a few minutes."
+  ask_yn C_LYNIS "Run a Lynis audit at the end and show the score?" Y "Adds about 3 to 5 minutes. Worth it for the bragging rights."
+
+  section "Almost there"
+  ask_yn C_REBOOT_NOW "Reboot automatically when finished?" N \
+    "Default is no on purpose. Test a NEW SSH login first. Rebooting into a broken config is how legends are made, and not the good kind."
 fi
-
-# SSH key sanity check, so we never disable passwords on a box with no keys
-KEY_USER=$ADMIN_USER; [[ $CREATE_USER == Y ]] && KEY_USER=root
-KEY_HOME=$(getent passwd "$KEY_USER" | cut -d: -f6 || true)
-AUTH_KEYS="${KEY_HOME}/.ssh/authorized_keys"
-HAS_KEY=false; ONLY_ED25519=false
-if [[ -s $AUTH_KEYS ]] && grep -qE '^(ssh-|ecdsa-|sk-)' "$AUTH_KEYS"; then
-  HAS_KEY=true
-  grep -E '^(ssh-|ecdsa-|sk-)' "$AUTH_KEYS" | grep -qvE '^(sk-)?ssh-ed25519 ' || ONLY_ED25519=true
-fi
-if on C_SSH && ! $HAS_KEY; then
-  echo -e "  ${YELLOW}No SSH key found in ${AUTH_KEYS}.${NC}"
-  echo -e "  ${DIM}I will harden everything else but leave password login ON. Add a key and re-run me.${NC}"
-fi
-
-section "Firewall"
-ask_yn C_UFW "Enable UFW (deny all inbound except SSH)?" Y \
-  "$([[ $PROFILE == pentest ]] && echo 'Pentest box: you will need ufw allow <port> for listeners and reverse shells.' || echo 'Only the SSH sources above get in.')"
-ask_yn C_F2B "Install fail2ban for SSH brute force?" Y
-
-section "Updates"
-ask_yn C_UPDATES "Automatic security updates?" Y "Tiny robot janitor that patches things while you sleep."
-C_AUTOREBOOT=N; REBOOT_TIME="03:30"
-if on C_UPDATES; then
-  ask_yn C_AUTOREBOOT "Reboot automatically when an update needs it?" "$D_REBOOT" \
-    "Kernel patches do nothing until a reboot. Say no if a 3am reboot would ruin someone's engagement."
-  on C_AUTOREBOOT && ask_val REBOOT_TIME "Reboot time (24h, local)" "$REBOOT_TIME" valid_time
-fi
-
-section "System hardening"
-ask_yn C_SYSCTL "Kernel and network hardening (sysctl, unused protocols off)?" Y
-ask_yn C_USB "Block USB storage devices?" "$D_USB" "Stops the 'found this USB in the car park' plan."
-C_GUI=N
-$HAS_GUI && ask_yn C_GUI "Stop booting the desktop (console only, re-enable any time)?" "$D_GUI" \
-  "A GUI on a server is a lot of attack surface for some nice fonts."
-ask_yn C_REMOVE "Remove insecure leftovers (telnet, rsh, tftp, kdeconnect, avahi, cups)?" "$D_REMOVE"
-ask_yn C_COMPILERS "Restrict compilers to root only?" "$D_COMPILERS" "Makes compiling a local exploit slightly more annoying."
-ask_yn C_LOCKROOT "Lock the root password (sudo only)?" Y
-
-section "Logging and detection"
-ask_yn C_AUDIT "Audit logging (every command users run, config changes)?" Y
-ask_yn C_INTEGRITY "File integrity and rootkit checks (AIDE + rkhunter)?" "$D_INTEGRITY" \
-  "Daily checks. Builds a baseline, which takes a few minutes."
-ask_yn C_LYNIS "Run a Lynis audit at the end and show the score?" Y "Adds about 3 to 5 minutes. Worth it for the bragging rights."
-
-section "Almost there"
-ask_yn C_REBOOT_NOW "Reboot automatically when finished?" N \
-  "Default is no on purpose. Test a NEW SSH login first. Rebooting into a broken config is how legends are made, and not the good kind."
 
 # ------------------------------------------------------------------ confirmation
 tick() { on "$1" && echo -e "  ${GREEN}✔${NC} $2" || echo -e "  ${DIM}·  $2 (skipped)${NC}"; }
-echo -e "\n${BOLD}Here is the plan (${PROFILE} profile):${NC}"
+echo -e "\n${BOLD}Here is the plan ($(on C_HARDEN && echo "${PROFILE} profile" || echo "glow-up only, no hardening")):${NC}"
 tick C_SHELL "Shell glow-up for ${ADMIN_USER}"
-tick C_SSH "SSH hardening on port ${SSH_PORT}, from: ${SSH_SOURCES[*]:-any}$(on C_FWD && echo ', forwarding allowed')"
-[[ $CREATE_USER == Y ]] && echo -e "  ${GREEN}✔${NC} Create admin user ${ADMIN_USER} with root's SSH keys"
-tick C_UFW "UFW firewall"
-tick C_F2B "fail2ban"
-tick C_UPDATES "Automatic security updates$(on C_AUTOREBOOT && echo ", reboot at ${REBOOT_TIME}")"
-tick C_SYSCTL "Kernel and network hardening"
-tick C_USB "Block USB storage"
-$HAS_GUI && tick C_GUI "Boot to console instead of desktop"
-tick C_REMOVE "Remove insecure packages and services"
-tick C_COMPILERS "Compilers root only"
-tick C_LOCKROOT "Lock root password"
-tick C_AUDIT "Audit and process accounting"
-tick C_INTEGRITY "AIDE + rkhunter"
-tick C_LYNIS "Lynis audit"
-tick C_REBOOT_NOW "Reboot at the end"
+if on C_HARDEN; then
+  tick C_SSH "SSH hardening on port ${SSH_PORT}, from: ${SSH_SOURCES[*]:-any}$(on C_FWD && echo ', forwarding allowed')"
+  [[ $CREATE_USER == Y ]] && echo -e "  ${GREEN}✔${NC} Create admin user ${ADMIN_USER} with root's SSH keys"
+  tick C_UFW "UFW firewall"
+  tick C_F2B "fail2ban"
+  tick C_UPDATES "Automatic security updates$(on C_AUTOREBOOT && echo ", reboot at ${REBOOT_TIME}")"
+  tick C_SYSCTL "Kernel and network hardening"
+  tick C_USB "Block USB storage"
+  $HAS_GUI && tick C_GUI "Boot to console instead of desktop"
+  tick C_REMOVE "Remove insecure packages and services"
+  tick C_COMPILERS "Compilers root only"
+  tick C_LOCKROOT "Lock root password"
+  tick C_AUDIT "Audit and process accounting"
+  tick C_INTEGRITY "AIDE + rkhunter"
+  tick C_LYNIS "Lynis audit"
+  tick C_REBOOT_NOW "Reboot at the end"
+fi
 
 if $DRY_RUN; then
   say "Dry run. That was the plan. Nothing was changed, your server remains blissfully unaware."

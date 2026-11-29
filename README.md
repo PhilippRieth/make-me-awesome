@@ -50,7 +50,7 @@ Honest limits: it still pulls Oh My Zsh, Powerlevel10k, Oh My Tmux, fzf and the 
 
 ## How it works
 
-1. **The interrogation.** About 20 yes/no questions. Every default is the secure option, so mashing Enter is a perfectly valid life strategy.
+1. **The interrogation.** First: glow-up, hardening, or both. Only want a pretty terminal? Say no to hardening and it skips every security question. Then about 20 yes/no questions. Every default is the secure option, so mashing Enter is a perfectly valid life strategy.
 2. **The plan.** You get a checklist of exactly what is about to happen. Last chance to bail.
 3. **Lean back.** Each step gets a spinner, a running timer, a rough "usually takes" estimate and one dim line showing what it is doing right now. The full noisy output goes to a log file instead of your face.
 4. **The receipt.** Lynis hardening score, anything that went wrong, and the few things you still need to do yourself.
@@ -130,6 +130,8 @@ Because surprise lockouts are clown shoes:
 --ssh-port PORT         SSH port (default: 22)
 --ssh-from CIDR         Allowed SSH source, repeatable. "any" = everywhere
 --dry-run               Ask the questions, show the plan, change nothing
+--glow-only             Just the shell glow-up, no security changes
+--harden-only           Just the hardening, leave the shell alone
 -h, --help              Help. Shocking, I know.
 ```
 
