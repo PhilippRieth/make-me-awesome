@@ -12,7 +12,7 @@
 set -Eeuo pipefail
 
 APP="make-me-awesome"
-MMA_VERSION="2.0.1"
+MMA_VERSION="2.0.2"
 INSTALL_ROOT="/opt/${APP}"
 LOG="/var/log/${APP}.log"
 BACKUP_DIR="/var/backups/${APP}/$(date +%Y%m%d-%H%M%S)"
@@ -447,10 +447,6 @@ step_shell() {
   run_as_user "mkdir -p ~/.config/tmux && ln -sf '$INSTALL_ROOT/oh-my-tmux/.tmux.conf' ~/.config/tmux/tmux.conf"
   [[ -f $TARGET_HOME/.config/tmux/tmux.conf.local ]] || run_as_user "cp '$INSTALL_ROOT/oh-my-tmux/.tmux.conf.local' ~/.config/tmux/tmux.conf.local"
 
-  clone_or_update "https://github.com/junegunn/fzf.git" "$TARGET_HOME/.fzf"
-  chown -R "$TARGET_USER:" "$TARGET_HOME/.fzf"
-  run_as_user "~/.fzf/install --all --no-bash --no-fish >/dev/null"
-
   # Plain git clone instead of piping Oh My Zsh's installer into a shell. Practise what we preach.
   clone_or_update "https://github.com/ohmyzsh/ohmyzsh.git" "$TARGET_HOME/.oh-my-zsh"
   local zc="$TARGET_HOME/.oh-my-zsh/custom"
@@ -462,7 +458,12 @@ step_shell() {
 
   local rc="$TARGET_HOME/.zshrc"
   backup "$rc"
-  [[ -f $rc ]] || cp "$TARGET_HOME/.oh-my-zsh/templates/zshrc.zsh-template" "$rc"
+  # A .zshrc that never loads Oh My Zsh (missing, a distro default, fzf's one-liner) gets the template.
+  # Otherwise the theme and plugin lines below are set and nothing ever reads them.
+  if ! grep -qs 'oh-my-zsh.sh' "$rc"; then
+    [[ -f $rc ]] && note "Replaced ~/.zshrc with the Oh My Zsh template so the theme actually loads. Old one: $BACKUP_DIR$rc"
+    cp "$TARGET_HOME/.oh-my-zsh/templates/zshrc.zsh-template" "$rc"
+  fi
   if grep -q '^ZSH_THEME=' "$rc"; then
     sed -i 's|^ZSH_THEME=.*|ZSH_THEME="powerlevel10k/powerlevel10k"|' "$rc"
   else
@@ -475,6 +476,11 @@ step_shell() {
   fi
   grep -q 'source ~/.p10k.zsh' "$rc" || printf '\n# Powerlevel10k runs its wizard on first launch.\n[[ ! -f ~/.p10k.zsh ]] || source ~/.p10k.zsh\n' >> "$rc"
   chown "$TARGET_USER:" "$rc"
+
+  # After .zshrc exists, so fzf appends its line to the real one instead of creating a stub
+  clone_or_update "https://github.com/junegunn/fzf.git" "$TARGET_HOME/.fzf"
+  chown -R "$TARGET_USER:" "$TARGET_HOME/.fzf"
+  run_as_user "~/.fzf/install --all --no-bash --no-fish >/dev/null"
 
   local zsh_bin; zsh_bin=$(command -v zsh)
   grep -qx "$zsh_bin" /etc/shells || echo "$zsh_bin" >> /etc/shells
