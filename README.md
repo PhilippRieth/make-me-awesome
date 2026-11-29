@@ -8,6 +8,18 @@ It asks you everything **up front**, shows you the plan, then gets on with it wh
 
 ## Install
 
+### The cyber cowboy one-liner
+
+For the self-declared cyber cowboys. Reading code is for cowards:
+
+```bash
+curl -fsSL https://github.com/PhilippRieth/make-me-awesome/releases/latest/download/make-me-awesome.sh | sudo bash
+```
+
+The questions still work through the pipe. It reads your keyboard from `/dev/tty`, not from the pipe, because it is not an animal.
+
+### The grown-up way
+
 You are about to run a stranger's script as root on a fresh box. Act like it:
 
 ```bash
@@ -35,14 +47,6 @@ gh attestation verify make-me-awesome.sh --repo PhilippRieth/make-me-awesome
 | ShellCheck in CI | Me. |
 
 Honest limits: it still pulls Oh My Zsh, Powerlevel10k, Oh My Tmux, fzf and the zsh plugins from their latest upstream commits with `git clone`. No more piping their installers into a shell, but you are trusting those projects too.
-
-### The one-liner, if you trust me
-
-```bash
-curl -fsSL https://github.com/PhilippRieth/make-me-awesome/releases/latest/download/make-me-awesome.sh | sudo bash
-```
-
-The questions still work through the pipe. It reads your keyboard from `/dev/tty`, not from the pipe, because it is not an animal.
 
 ## How it works
 
