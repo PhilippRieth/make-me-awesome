@@ -12,7 +12,7 @@
 set -Eeuo pipefail
 
 APP="make-me-awesome"
-MMA_VERSION="2.1.0"
+MMA_VERSION="2.1.1"
 INSTALL_ROOT="/opt/${APP}"
 LOG="/var/log/${APP}.log"
 BACKUP_DIR="/var/backups/${APP}/$(date +%Y%m%d-%H%M%S)"
