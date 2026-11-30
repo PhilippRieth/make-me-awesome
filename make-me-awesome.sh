@@ -743,7 +743,7 @@ EOF
   visudo -cf /etc/sudoers.d/99-make-me-awesome >/dev/null || { rm -f /etc/sudoers.d/99-make-me-awesome; return 1; }
 
   chmod 750 /etc/sudoers.d
-  chmod 600 /etc/crontab
+  [[ -f /etc/crontab ]] && chmod 600 /etc/crontab   # genericcloud images ship without cron
   local d
   for d in /etc/cron.d /etc/cron.daily /etc/cron.hourly /etc/cron.weekly /etc/cron.monthly; do
     [[ -d $d ]] && chmod 700 "$d"
