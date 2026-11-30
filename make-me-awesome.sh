@@ -785,7 +785,8 @@ step_compilers() {
 
 step_lockroot() {
   [[ $ADMIN_USER == root ]] && { note "Root password NOT locked: root is your only admin. Create a user and re-run."; return 0; }
-  if [[ $(passwd -S "$ADMIN_USER" | awk '{print $2}') == P ]]; then
+  # A user with a password, or passwordless sudo (cloud-init images), can still get root once it is locked
+  if [[ $(passwd -S "$ADMIN_USER" | awk '{print $2}') == P ]] || sudo -l -U "$ADMIN_USER" 2>/dev/null | grep -q 'NOPASSWD: *ALL$'; then
     passwd -S root | awk '{print $2}' | grep -q '^L' || passwd -l root
   else
     note "Root password NOT locked: $ADMIN_USER has no password, so sudo would not work. Run: passwd $ADMIN_USER, then re-run me."
