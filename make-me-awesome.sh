@@ -765,8 +765,8 @@ step_services() {
   done
   [[ ${#purge[@]} -gt 0 ]] && apt-get -y -q purge "${purge[@]}"
   pkill -f kdeconnectd 2>/dev/null || true
-  local rc; rc=$(dpkg -l | awk '/^rc/{print $2}')
-  [[ -n $rc ]] && xargs -r dpkg --purge <<<"$rc" >/dev/null
+  # Never purge other packages' leftover configs ("rc" state): purging docker.io runs its
+  # postrm, which deletes /var/lib/docker even when docker-ce is the engine in use.
   return 0
 }
 
